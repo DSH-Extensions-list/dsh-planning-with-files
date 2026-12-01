@@ -13,7 +13,8 @@
  * - framed injection: bounded payload, content-derived nonce, DATA ONLY preamble
  * - attestation: autonomous and gated plans inject only with a matching SHA-256
  * - gate: mode token, in_progress phase (per-field max of both status formats),
- *   block cap PWF_GATE_CAP, ledger stall; shares .stop_blocks/.gate_last_ledger
+ *   block cap PWF_GATE_CAP that restarts when a phase completes, and a stall
+ *   check on phase counts, progress.md, and worker ledgers
  * - init: root or dated slug directory, .active_plan pointer, v3 markers
  */
 import * as crypto from "node:crypto";
@@ -461,7 +462,9 @@ export function verifyPlan(root, planDir) {
         if (actual !== expected)
             return { ok: false, reason: "PLAN TAMPERED" };
     }
-    return { ok: true, plan, mode };
+    // Legacy context can be accepted without a readable marker. Only the branch
+    // above proves that this invocation actually validated an attestation.
+    return { ok: true, plan, mode, attestationValid: attestationRaw !== null };
 }
 /** The per-turn injection block for a resolved plan. */
 export function buildContext(root, planDir) {
@@ -499,57 +502,134 @@ export function compactionNote(root, planDir) {
 // ---------------------------------------------------------------------------
 // gate (parity with check-complete.sh --gate)
 // ---------------------------------------------------------------------------
+function planPhases(text) {
+    const phases = [];
+    let phase = null;
+    let fence = "";
+    let fenceLength = 0;
+    let malformedHeading = false;
+    for (const line of text.replace(/^\uFEFF/, "").split(/\r?\n/)) {
+        if (fence) {
+            if (new RegExp(`^ {0,3}${fence}{${fenceLength},}[ \\t]*$`).test(line))
+                fence = "";
+            continue;
+        }
+        const marker = line.match(/^ {0,3}(`{3,}|~{3,})/);
+        if (marker && (marker[1][0] !== "`" || !line.slice(marker[0].length).includes("`"))) {
+            fence = marker[1][0];
+            fenceLength = marker[1].length;
+            continue;
+        }
+        if (/^ {0,3}>/.test(line))
+            continue;
+        if (/^ {0,3}### Phase(?:[ \t]|$)/.test(line)) {
+            phase = { heading: line.trimStart().slice(4), statuses: [] };
+            phases.push(phase);
+        }
+        else if (/^ {0,3}### Phase(?:[0-9:]|-[0-9])/.test(line)) {
+            malformedHeading = true;
+            phase = null;
+        }
+        else if (/^ {0,3}#{1,3}(?:[ \t]|$)/.test(line))
+            phase = null;
+        if (phase) {
+            for (const match of line.matchAll(/\*\*Status:\*\*[ \t]+(pending|in_progress|complete)(?![A-Za-z0-9_])|\[(pending|in_progress|complete)\]/g)) {
+                phase.statuses.push(match[1] || match[2]);
+            }
+        }
+    }
+    return { phases, invalidStructure: fence !== "" || malformedHeading };
+}
 export function gateCounts(text) {
-    const lines = text.split(/\r?\n/);
-    const count = (needle) => lines.filter((line) => line.includes(needle)).length;
-    const field = (state) => Math.max(count(`**Status:** ${state}`), count(`[${state}]`));
+    const { phases, invalidStructure } = planPhases(text);
+    const count = (state) => phases.filter((p) => p.statuses.length === 1 && p.statuses[0] === state).length;
     return {
-        total: count("### Phase"),
-        complete: field("complete"),
-        in_progress: field("in_progress"),
-        pending: field("pending"),
+        total: phases.length,
+        complete: count("complete"),
+        in_progress: phases.filter((p) => p.statuses.includes("in_progress")).length,
+        pending: count("pending"),
+        ...(invalidStructure ? { invalid_structure: true } : {}),
     };
 }
 export function firstInProgressPhase(text) {
-    let heading = "";
-    for (const line of text.split(/\r?\n/)) {
-        if (line.startsWith("### ")) {
-            heading = line.slice(4);
-            continue;
-        }
-        if (line.includes("**Status:** in_progress") || line.includes("[in_progress]"))
-            return heading;
-    }
-    return "";
+    return planPhases(text).phases.find((p) => p.statuses.includes("in_progress"))?.heading ?? "";
 }
-function readCounter(target) {
-    const raw = (readText(target, 64) ?? "").trim();
-    return /^[0-9]+$/.test(raw) ? Number(raw) : 0;
+function readCounter(target, fallback = 0) {
+    return parseCounter((readText(target, 64) ?? "").trim(), fallback);
 }
-export function ledgerLineCount(planDir) {
-    let total = 0;
-    let names = [];
+function parseCounter(raw, fallback) {
+    const value = Number(raw);
+    return /^[0-9]+$/.test(raw) && Number.isSafeInteger(value) ? value : fallback;
+}
+/** Matches grep -c '': blank lines count, as does a final unterminated line. */
+function lineCount(target) {
+    if (!isRegularFile(target))
+        return 0;
     try {
-        names = fs.readdirSync(planDir).filter((n) => n.startsWith("ledger-") && n.endsWith(".jsonl"));
+        const fd = fs.openSync(target, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+        try {
+            const buffer = Buffer.allocUnsafe(64 * 1024);
+            let lines = 0;
+            let last = 10;
+            let length;
+            while ((length = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0) {
+                for (let i = 0; i < length; i += 1)
+                    if (buffer[i] === 10)
+                        lines += 1;
+                last = buffer[length - 1];
+            }
+            return lines + (last === 10 ? 0 : 1);
+        }
+        finally {
+            fs.closeSync(fd);
+        }
     }
     catch {
         return 0;
     }
-    for (const name of names.sort()) {
-        const text = readText(path.join(planDir, name));
-        if (text === null)
-            continue;
-        if (text.length === 0)
-            continue;
-        // grep -c "" semantics: every newline-terminated line counts, a final
-        // unterminated line counts once, empty lines count
-        total += text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+}
+export function ledgerLineCount(planDir) {
+    let names;
+    try {
+        names = fs.readdirSync(planDir);
     }
-    return total;
+    catch {
+        return 0;
+    }
+    return names
+        .filter((name) => name.startsWith("ledger-") && name.endsWith(".jsonl"))
+        .reduce((total, name) => total + lineCount(path.join(planDir, name)), 0);
+}
+const GATE_COUNTER = ".stop_blocks";
+const GATE_COMPLETE = ".gate_last_complete";
+const GATE_PROGRESS = ".gate_last_progress";
+const GATE_LEGACY_LEDGER = ".gate_last_ledger";
+function gateSidecarPath(planDir, name) {
+    const target = path.join(planDir, name);
+    const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+    if (stat && (!stat.isFile() || stat.nlink > 1))
+        throw new Error(`Unsafe gate sidecar: ${target}`);
+    return target;
+}
+function writeGateSidecar(target, value) {
+    const tmp = `${target}.${process.pid}.${crypto.randomBytes(8).toString("hex")}.tmp`;
+    const fd = fs.openSync(tmp, "wx");
+    try {
+        try {
+            fs.writeFileSync(fd, `${value}\n`, "utf8");
+        }
+        finally {
+            fs.closeSync(fd);
+        }
+        fs.renameSync(tmp, target);
+    }
+    finally {
+        fs.rmSync(tmp, { force: true });
+    }
 }
 /** Returns the continuation message when the stop must be held, otherwise null. */
 export function evaluateGate(root, planDir, env) {
-    if (env.PLANNING_DISABLED === "1")
+    if (env.PLANNING_DISABLED === "1" || !isRealDir(planDir))
         return null;
     const tokens = modeTokens(root, planDir);
     if (!tokens || !tokens.includes("gate"))
@@ -560,24 +640,49 @@ export function evaluateGate(root, planDir, env) {
     const counts = gateCounts(text);
     if (counts.total <= 0 || counts.in_progress <= 0)
         return null;
-    const capRaw = (env.PWF_GATE_CAP ?? "").trim();
-    const cap = /^[0-9]+$/.test(capRaw) ? Number(capRaw) : 20;
-    const blocks = readCounter(path.join(planDir, ".stop_blocks"));
-    const ledgerPrev = readCounter(path.join(planDir, ".gate_last_ledger"));
-    const ledgerNow = ledgerLineCount(planDir);
-    if (blocks >= cap)
+    const cap = parseCounter((env.PWF_GATE_CAP ?? "").trim(), 20);
+    if (cap === 0)
         return null;
-    if (blocks > 0 && ledgerNow === ledgerPrev)
-        return null;
-    const phase = (firstInProgressPhase(text) || "unknown phase").replace(/[\x01-\x1f]/g, " ");
-    const next = blocks + 1;
+    let next;
     try {
-        writeText(path.join(planDir, ".stop_blocks"), `${next}\n`);
-        writeText(path.join(planDir, ".gate_last_ledger"), `${ledgerNow}\n`);
+        const counterFile = gateSidecarPath(planDir, GATE_COUNTER);
+        const completeFile = gateSidecarPath(planDir, GATE_COMPLETE);
+        const progressFile = gateSidecarPath(planDir, GATE_PROGRESS);
+        let blocks = readCounter(counterFile);
+        const completePrev = readCounter(completeFile, -1);
+        if (completePrev >= 0 && counts.complete > completePrev) {
+            // Reset before recording the increase so a failed write can be retried.
+            writeGateSidecar(counterFile, 0);
+            blocks = 0;
+        }
+        // Observe decreases even at the cap, so re-completing a phase resets it.
+        if (counts.complete !== completePrev)
+            writeGateSidecar(completeFile, counts.complete);
+        let previous = (readText(progressFile, 128) ?? "").trim();
+        const migrate = blocks > 0 && !/^[0-9]+(?:\|[0-9]+){3}$/.test(previous);
+        if (blocks >= cap && !migrate)
+            return null;
+        const planProgress = `${counts.complete}|${counts.in_progress}|${lineCount(path.join(planDir, "progress.md"))}`;
+        const progressNow = `${planProgress}|${ledgerLineCount(planDir)}`;
+        if (migrate) {
+            // Older installs only tracked worker lines. Preserve their counter
+            // and establish a baseline for subsequent solo progress.
+            const ledgerPrev = readCounter(path.join(planDir, GATE_LEGACY_LEDGER));
+            previous = `${planProgress}|${ledgerPrev}`;
+        }
+        if (blocks >= cap || (blocks > 0 && progressNow === previous)) {
+            if (migrate)
+                writeGateSidecar(progressFile, previous);
+            return null;
+        }
+        next = blocks + 1;
+        writeGateSidecar(progressFile, progressNow);
+        writeGateSidecar(counterFile, next);
     }
     catch {
-        // counters are best effort; the cap still holds on the next read
+        return null;
     }
+    const phase = (firstInProgressPhase(text) || "unknown phase").replace(/[\x01-\x1f]/g, " ");
     return `[planning-with-files] Gated plan incomplete: phase '${phase}' is in_progress (${counts.complete}/${counts.total} complete, gate block ${next}/${cap}). Finish or update the plan, then stop.`;
 }
 // ---------------------------------------------------------------------------
@@ -728,26 +833,46 @@ function copyTemplates(planDir, templatesDir, template) {
     }
     return created;
 }
-export function writeAttestation(root, planDir) {
-    const digest = crypto.createHash("sha256").update(fs.readFileSync(path.join(planDir, "task_plan.md"))).digest("hex");
+function withAttestationWriter(root, planDir, write) {
     const target = attestationPathFor(root, planDir);
+    const lock = target + ".writer-lock";
+    const claim = fs.openSync(lock, "wx", 0o600);
+    try {
+        return write(target);
+    }
+    finally {
+        try {
+            const held = fs.fstatSync(claim, { bigint: true });
+            const current = fs.lstatSync(lock, { bigint: true, throwIfNoEntry: false });
+            if (current && held.dev === current.dev && held.ino === current.ino)
+                fs.unlinkSync(lock);
+        }
+        finally {
+            fs.closeSync(claim);
+        }
+    }
+}
+function writeLockedAttestation(planDir, target) {
+    const digest = crypto.createHash("sha256").update(fs.readFileSync(path.join(planDir, "task_plan.md"))).digest("hex");
     const tmp = `${target}.tmp.${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
     writeText(tmp, `${digest}\n`);
     fs.renameSync(tmp, target);
     return digest;
 }
+export function writeAttestation(root, planDir) {
+    return withAttestationWriter(root, planDir, target => writeLockedAttestation(planDir, target));
+}
 export function applyV3Mode(root, planDir, mode) {
-    writeText(path.join(planDir, ".stop_blocks"), "0\n");
-    try {
-        fs.unlinkSync(path.join(planDir, ".gate_last_ledger"));
-    }
-    catch {
-        // absent is fine
-    }
-    writeText(path.join(planDir, ".nonce"), `${crypto.randomBytes(8).toString("hex")}\n`);
-    const marker = mode === "gated" ? "autonomous gate" : "autonomous";
-    writeText(path.join(planDir, ".mode"), `${marker}\n`);
-    return { marker, attestation: writeAttestation(root, planDir) };
+    return withAttestationWriter(root, planDir, target => {
+        writeGateSidecar(gateSidecarPath(planDir, GATE_COUNTER), 0);
+        for (const name of [GATE_COMPLETE, GATE_PROGRESS, GATE_LEGACY_LEDGER]) {
+            fs.rmSync(path.join(planDir, name), { force: true });
+        }
+        writeText(path.join(planDir, ".nonce"), `${crypto.randomBytes(8).toString("hex")}\n`);
+        const marker = mode === "gated" ? "autonomous gate" : "autonomous";
+        writeText(path.join(planDir, ".mode"), `${marker}\n`);
+        return { marker, attestation: writeLockedAttestation(planDir, target) };
+    });
 }
 export function initPlan(root, opts, env) {
     const template = opts.template === "analytics" ? "analytics" : "default";
@@ -816,13 +941,16 @@ export function summarizeStatus(root, env) {
     }
     const text = readText(path.join(resolved.planDir, "task_plan.md")) ?? "";
     const tokens = modeTokens(root, resolved.planDir);
+    const attested = isRegularFile(attestationPathFor(root, resolved.planDir));
+    const verified = attested ? verifyPlan(root, resolved.planDir) : null;
     return {
         exists: true,
         project_dir: root,
         plan_dir: resolved.planDir,
         plan_id: planIdFor(root, resolved.planDir),
         mode: tokens && tokens.length ? tokens.join(" ") : tokens === null ? "invalid" : "legacy",
-        attested: isRegularFile(attestationPathFor(root, resolved.planDir)),
+        attested,
+        attestationValid: verified !== null && verified.ok && verified.attestationValid,
         current_phase: extractCurrentPhase(text),
         counts: gateCounts(text),
         conflicts,
@@ -838,11 +966,16 @@ export function checkComplete(root, env) {
                 : "No task_plan.md found. Run pwf_init first.",
         };
     }
-    const text = readText(path.join(resolved.planDir, "task_plan.md")) ?? "";
+    const text = readText(path.join(resolved.planDir, "task_plan.md"));
+    if (text === null) {
+        return { complete: false, message: "[planning-with-files] Plan read error: phase completion unavailable." };
+    }
     const counts = gateCounts(text);
-    const complete = counts.total > 0 && counts.complete >= counts.total;
+    const complete = !counts.invalid_structure && counts.total > 0 && counts.complete >= counts.total;
     const message = complete
         ? `[planning-with-files] ALL PHASES COMPLETE (${counts.complete}/${counts.total}). If the user has additional work, add new phases to task_plan.md before starting.`
-        : `[planning-with-files] Plan incomplete: ${counts.complete}/${counts.total} phases complete, ${counts.in_progress} in_progress.`;
+        : counts.invalid_structure
+            ? "[planning-with-files] Plan format error: phase completion unavailable."
+            : `[planning-with-files] Plan incomplete: ${counts.complete}/${counts.total} phases complete, ${counts.in_progress} in_progress.`;
     return { complete, message, plan_id: planIdFor(root, resolved.planDir), counts };
 }

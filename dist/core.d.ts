@@ -81,6 +81,7 @@ export type Verified = {
     ok: true;
     plan: Buffer;
     mode: string;
+    attestationValid: boolean;
 } | {
     ok: false;
     reason: string;
@@ -96,6 +97,7 @@ export declare function gateCounts(text: string): {
     complete: number;
     in_progress: number;
     pending: number;
+    invalid_structure?: true;
 };
 export declare function firstInProgressPhase(text: string): string;
 export declare function ledgerLineCount(planDir: string): number;
@@ -135,6 +137,7 @@ export type StatusResult = {
     plan_id?: string;
     mode?: string;
     attested?: boolean;
+    attestationValid?: boolean;
     current_phase?: string;
     counts?: ReturnType<typeof gateCounts>;
     conflicts?: string[];

@@ -1,16 +1,14 @@
 {
   "package": "dsh-planning-with-files",
-  "version": "1.0.1",
-  "capturedOn": "2026-10-30",
-  "upstream": "OthmanAdi/planning-with-files",
+  "version": "1.0.3",
+  "upstreamRevision": "fcd8e8c6657043b540e92665af2dff56237aa221",
   "files": {
-    "README.md": "25f2ced09071e238e0cf4e95a3624f7f27931f82f6179ab8b7d40b5d32ab6a6b",
+    "package.json": "2bb1fa721081cb0a079cdd596e8948236b4b8743245064e5c68895f7890c425e",
+    "README.md": "b1030bd35546d658ebabe7177f9d0790786d93395845e7433ba37a4bfd9becf9",
     "cordis.patch.yml": "7309919eeef0ff4d2c8644451ab866ecad244cb578785aa33943d5f120515af8",
-    "dist/core.d.ts": "b6e592239312374a4c51527f185ca705b72c6015fa2f0755115d55016e89de67",
-    "dist/core.js": "a206ab99f63d9a26cd39a72e3fa5f8890e5608bc76dd83c0304db72be0031b12",
+    "dist/core.d.ts": "bee980404728cc2c2c0de5029fbe1cff1d317cc90a56b385b7b8f9240405eb0e",
+    "dist/core.js": "30423429a0889a6ac7986726ed1a516721621afb1776d4cf669296f26f3f8387",
     "dist/index.d.ts": "df03af0273183604d36babaa6729b6e0f9380a435c3ab27f3f1e5ad1795ccd7a",
-    "dist/index.js": "75d0cbbf67a196c0fc92891d7850cce18f3a56dd7242e9583d37a83668f51500",
-    "package.json": "3cf001baf7aeaaa9411e77ff98063826ffa28ba8fb66c05503b3ada4447670a1"
-  },
-  "readmeNote": "README.md has an added mirror notice; the hash records the original installed README."
+    "dist/index.js": "08a15eca4d899b82bc783d21f8d86107536e16006004b44f2ba11b7a7823592f"
+  }
 }

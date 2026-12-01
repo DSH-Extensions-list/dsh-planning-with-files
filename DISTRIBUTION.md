@@ -1,11 +1,3 @@
-# Installed DSH package snapshot
+# Distribution
 
-This repository preserves the installed **dsh-planning-with-files** package, version **1.0.1**, captured on 2026-10-30. It is a package mirror, including the English customizations present in this installation, where applicable.
-
-Upstream project: https://github.com/OthmanAdi/planning-with-files
-
-Original authors retain ownership of their work. Existing license and attribution files are retained. Some installed packages contain built JavaScript without the complete development source or build scripts; this snapshot does not claim to be a reproducible source build. See the upstream project for development sources and its current documentation.
-
-`INSTALLED-PACKAGE.json` records SHA-256 hashes for every file copied from the installed package. Additional distribution documentation and license files are not part of that original-file inventory. Package identifiers, dependency versions, executable files, and plugin configuration are unchanged.
-
-Use the archive attached to the `installed-1.0.1` GitHub release when you need this captured package. DSH must meet the package's peer dependency requirements. Publication here does not establish compatibility with other DSH versions or operating systems.
+Built from the upstream DeepSeek Harness package at commit fcd8e8c6657043b540e92665af2dff56237aa221. The shared phase-count fixture is included under __tests__/fixtures for standalone testing. Version 1.0.3 is available in this repository's releases.
