@@ -1,6 +1,6 @@
 export declare const VERSION = "1.0.0";
 export declare const BANNER = "[planning-with-files] ACTIVE PLAN \u2014 current state:";
-export declare const REMINDER = "[planning-with-files] Update progress.md with what you just did. If a phase is now complete, update task_plan.md status.";
+export declare const REMINDER = "[planning-with-files] Update progress.md with what you just did. Check off verified items in task_plan.md before marking the phase complete.";
 export declare const PLANNING_FILES: readonly ["task_plan.md", "findings.md", "progress.md"];
 export declare const WRITE_LIKE_TOOLS: Set<string>;
 export type Env = Record<string, string | undefined>;

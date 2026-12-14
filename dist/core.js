@@ -23,7 +23,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 export const VERSION = "1.0.0";
 export const BANNER = "[planning-with-files] ACTIVE PLAN — current state:";
-export const REMINDER = "[planning-with-files] Update progress.md with what you just did. If a phase is now complete, update task_plan.md status.";
+export const REMINDER = "[planning-with-files] Update progress.md with what you just did. Check off verified items in task_plan.md before marking the phase complete.";
 export const PLANNING_FILES = ["task_plan.md", "findings.md", "progress.md"];
 export const WRITE_LIKE_TOOLS = new Set(["write", "edit", "patch", "multiedit", "apply_patch"]);
 const SLUG_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
@@ -502,26 +502,105 @@ export function compactionNote(root, planDir) {
 // ---------------------------------------------------------------------------
 // gate (parity with check-complete.sh --gate)
 // ---------------------------------------------------------------------------
+// Markdown uses four-column tab stops when locating a list item's content.
+function afterWhitespace(spaces, startColumn = 0) {
+    let column = startColumn;
+    for (const char of spaces)
+        column += char === "\t" ? 4 - column % 4 : 1;
+    return column;
+}
+// Called only for visible Markdown, after fenced code and blockquotes are excluded.
+function stripHtmlComments(line) {
+    const tokens = /\\.|`+|<!--/g;
+    let codeTicks = 0;
+    let from = 0;
+    let text = "";
+    for (let token; (token = tokens.exec(line));) {
+        if (token[0][0] === "`") {
+            if (codeTicks === 0)
+                codeTicks = token[0].length;
+            else if (token[0].length === codeTicks)
+                codeTicks = 0;
+        }
+        else if (token[0] === "<!--" && codeTicks === 0) {
+            text += line.slice(from, token.index) + " ";
+            const close = line.indexOf("-->", tokens.lastIndex);
+            if (close < 0)
+                return { text, open: true };
+            from = tokens.lastIndex = close + 3;
+        }
+    }
+    return { text: text + line.slice(from), open: false };
+}
 function planPhases(text) {
     const phases = [];
     let phase = null;
-    let fence = "";
-    let fenceLength = 0;
+    const listColumns = [];
+    let fence;
+    let fenceBase = 0;
     let malformedHeading = false;
-    for (const line of text.replace(/^\uFEFF/, "").split(/\r?\n/)) {
-        if (fence) {
-            if (new RegExp(`^ {0,3}${fence}{${fenceLength},}[ \\t]*$`).test(line))
-                fence = "";
+    let inComment = false;
+    for (const [index, rawLine] of text.replace(/^\uFEFF/, "").split(/\r?\n/).entries()) {
+        let line = rawLine;
+        if (inComment) {
+            const close = line.indexOf("-->");
+            if (close < 0)
+                continue;
+            inComment = false;
+            line = line.slice(close + 3);
+        }
+        const spaces = line.match(/^[ \t]*/)[0];
+        const content = line.slice(spaces.length);
+        if (!content)
+            continue;
+        const indent = afterWhitespace(spaces);
+        if (fence && indent >= fenceBase) {
+            if (indent <= fenceBase + 3 && fence.test(content))
+                fence = undefined;
             continue;
         }
-        const marker = line.match(/^ {0,3}(`{3,}|~{3,})/);
-        if (marker && (marker[1][0] !== "`" || !line.slice(marker[0].length).includes("`"))) {
-            fence = marker[1][0];
-            fenceLength = marker[1].length;
+        // A nonblank outdent also ends a fenced block nested in a list.
+        fence = undefined;
+        while (listColumns.length && listColumns[listColumns.length - 1] > indent)
+            listColumns.pop();
+        const base = listColumns[listColumns.length - 1] ?? 0;
+        if (indent > base + 3 || content.startsWith(">"))
+            continue;
+        // A marker may start at most three spaces inside its containing block.
+        // Four spaces relative to the list's content column start a code sample.
+        let block = content;
+        let blockBase = base;
+        let markerColumn = indent;
+        let inListItem = false;
+        while (block) {
+            const item = block.match(/^([-+*]|[0-9]{1,9}[.)])([ \t]+|$)/);
+            if (!item)
+                break;
+            inListItem = true;
+            const afterMarker = markerColumn + item[1].length;
+            const padding = afterWhitespace(item[2], afterMarker) - afterMarker;
+            blockBase = afterMarker + (padding > 0 && padding <= 4 ? padding : 1);
+            listColumns.push(blockBase);
+            block = padding > 4 ? "" : block.slice(item[0].length);
+            markerColumn = blockBase;
+        }
+        if (!block)
+            continue;
+        const marker = block.match(/^(`{3,}|~{3,})/);
+        if (marker && (marker[1][0] !== "`" || !block.slice(marker[0].length).includes("`"))) {
+            fence = new RegExp("^" + marker[1][0] + "{" + marker[1].length + ",}[ \\t]*$");
+            fenceBase = blockBase;
             continue;
         }
-        if (/^ {0,3}>/.test(line))
+        if (block.startsWith(">"))
             continue;
+        if (line.includes("<!--")) {
+            const visible = stripHtmlComments(line);
+            inComment = visible.open;
+            line = visible.text;
+        }
+        if (/^ {0,3}#{1,3}(?:[ \t]|$)/.test(line))
+            listColumns.length = 0;
         if (/^ {0,3}### Phase(?:[ \t]|$)/.test(line)) {
             phase = { heading: line.trimStart().slice(4), statuses: [] };
             phases.push(phase);
@@ -533,15 +612,29 @@ function planPhases(text) {
         else if (/^ {0,3}#{1,3}(?:[ \t]|$)/.test(line))
             phase = null;
         if (phase) {
+            if (phase.firstUncheckedLine === undefined && inListItem && /^\[ \](?:[ \t]|$)/.test(block)) {
+                phase.firstUncheckedLine = index + 1;
+            }
             for (const match of line.matchAll(/\*\*Status:\*\*[ \t]+(pending|in_progress|complete)(?![A-Za-z0-9_])|\[(pending|in_progress|complete)\]/g)) {
                 phase.statuses.push(match[1] || match[2]);
             }
         }
     }
-    return { phases, invalidStructure: fence !== "" || malformedHeading };
+    // Direct Markdown edits can close a phase with tasks still open. Count it
+    // as active only when its declared status is unambiguous.
+    let uncheckedCompleteLine;
+    for (const phase of phases) {
+        if (phase.firstUncheckedLine !== undefined && phase.statuses.length === 1 && phase.statuses[0] === "complete") {
+            phase.statuses[0] = "in_progress";
+            uncheckedCompleteLine ??= phase.firstUncheckedLine;
+        }
+    }
+    return { phases, invalidStructure: fence !== undefined || malformedHeading, uncheckedCompleteLine };
 }
 export function gateCounts(text) {
-    const { phases, invalidStructure } = planPhases(text);
+    return countPhases(planPhases(text));
+}
+function countPhases({ phases, invalidStructure }) {
     const count = (state) => phases.filter((p) => p.statuses.length === 1 && p.statuses[0] === state).length;
     return {
         total: phases.length,
@@ -552,7 +645,13 @@ export function gateCounts(text) {
     };
 }
 export function firstInProgressPhase(text) {
-    return planPhases(text).phases.find((p) => p.statuses.includes("in_progress"))?.heading ?? "";
+    return activePhaseHeading(planPhases(text));
+}
+function activePhaseHeading({ phases }) {
+    return phases.find((p) => p.statuses.includes("in_progress"))?.heading ?? "";
+}
+function checklistNotice(line) {
+    return line === undefined ? "" : ` A phase marked complete has an unchecked task on line ${line} of task_plan.md.`;
 }
 function readCounter(target, fallback = 0) {
     return parseCounter((readText(target, 64) ?? "").trim(), fallback);
@@ -637,7 +736,8 @@ export function evaluateGate(root, planDir, env) {
     const text = readText(path.join(planDir, "task_plan.md"));
     if (text === null)
         return null;
-    const counts = gateCounts(text);
+    const plan = planPhases(text);
+    const counts = countPhases(plan);
     if (counts.total <= 0 || counts.in_progress <= 0)
         return null;
     const cap = parseCounter((env.PWF_GATE_CAP ?? "").trim(), 20);
@@ -682,8 +782,8 @@ export function evaluateGate(root, planDir, env) {
     catch {
         return null;
     }
-    const phase = (firstInProgressPhase(text) || "unknown phase").replace(/[\x01-\x1f]/g, " ");
-    return `[planning-with-files] Gated plan incomplete: phase '${phase}' is in_progress (${counts.complete}/${counts.total} complete, gate block ${next}/${cap}). Finish or update the plan, then stop.`;
+    const phase = (activePhaseHeading(plan) || "unknown phase").replace(/[\x01-\x1f]/g, " ");
+    return `[planning-with-files] Gated plan incomplete: phase '${phase}' is in_progress (${counts.complete}/${counts.total} complete, gate block ${next}/${cap}).${checklistNotice(plan.uncheckedCompleteLine)} Finish or update the plan, then stop.`;
 }
 // ---------------------------------------------------------------------------
 // init and status (parity with init-session.sh)
@@ -713,6 +813,8 @@ const FALLBACK_TEMPLATES = {
         "Phase 1",
         "",
         "## Phases",
+        "",
+        "Check off each verified task. Mark the phase complete when no open tasks remain.",
         "",
         "### Phase 1: Requirements & Discovery",
         "- [ ] Understand user intent",
@@ -970,12 +1072,13 @@ export function checkComplete(root, env) {
     if (text === null) {
         return { complete: false, message: "[planning-with-files] Plan read error: phase completion unavailable." };
     }
-    const counts = gateCounts(text);
+    const plan = planPhases(text);
+    const counts = countPhases(plan);
     const complete = !counts.invalid_structure && counts.total > 0 && counts.complete >= counts.total;
     const message = complete
         ? `[planning-with-files] ALL PHASES COMPLETE (${counts.complete}/${counts.total}). If the user has additional work, add new phases to task_plan.md before starting.`
         : counts.invalid_structure
             ? "[planning-with-files] Plan format error: phase completion unavailable."
-            : `[planning-with-files] Plan incomplete: ${counts.complete}/${counts.total} phases complete, ${counts.in_progress} in_progress.`;
+            : `[planning-with-files] Plan incomplete: ${counts.complete}/${counts.total} phases complete, ${counts.in_progress} in_progress.${checklistNotice(plan.uncheckedCompleteLine)}`;
     return { complete, message, plan_id: planIdFor(root, resolved.planDir), counts };
 }

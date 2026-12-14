@@ -1,14 +1,17 @@
 {
   "package": "dsh-planning-with-files",
-  "version": "1.0.3",
-  "upstreamRevision": "fcd8e8c6657043b540e92665af2dff56237aa221",
+  "version": "1.0.4",
+  "capturedOn": "2026-12-14",
+  "registryArchive": "https://registry.npmjs.org/dsh-planning-with-files/-/dsh-planning-with-files-1.0.4.tgz",
+  "integrity": "sha512-sjj7K6GoPWuH70xXQi7kvllO4LU2MlJecOUP/LA/WI5vSS52hH+RBD0fK7aKnWUI+OH/1ah2znIVqcfMWig4Og==",
   "files": {
-    "package.json": "2bb1fa721081cb0a079cdd596e8948236b4b8743245064e5c68895f7890c425e",
     "README.md": "b1030bd35546d658ebabe7177f9d0790786d93395845e7433ba37a4bfd9becf9",
     "cordis.patch.yml": "7309919eeef0ff4d2c8644451ab866ecad244cb578785aa33943d5f120515af8",
-    "dist/core.d.ts": "bee980404728cc2c2c0de5029fbe1cff1d317cc90a56b385b7b8f9240405eb0e",
-    "dist/core.js": "30423429a0889a6ac7986726ed1a516721621afb1776d4cf669296f26f3f8387",
+    "dist/core.d.ts": "333547c913d90e11295641ce2cde6ef4f96ae739e160a6476e72e48ec16ae3b6",
+    "dist/core.js": "97928d23d7c28becaf4a6625dca054fed0f17dcb2e1e492f6908ed213dab138e",
     "dist/index.d.ts": "df03af0273183604d36babaa6729b6e0f9380a435c3ab27f3f1e5ad1795ccd7a",
-    "dist/index.js": "08a15eca4d899b82bc783d21f8d86107536e16006004b44f2ba11b7a7823592f"
-  }
+    "dist/index.js": "08a15eca4d899b82bc783d21f8d86107536e16006004b44f2ba11b7a7823592f",
+    "package.json": "c170886cf9f8aac0b31fe5c676c1fd0c783865d59b5cb4af05569c8fc7e22547"
+  },
+  "upstreamRevision": "26dd3ebf266a91e877470da4cc35f56fefa63cf1"
 }
